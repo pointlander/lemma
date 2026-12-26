@@ -1,0 +1,9 @@
+# Binary from `go build` in the repository root.
+/lemma
+
+# `go test` binaries and coverage output.
+*.test
+*.out
+
+# Lake package cache and build outputs.
+lean/.lake/

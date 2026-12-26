@@ -6,7 +6,7 @@ This code generates the principal eigenvector using [self attention](https://arx
 
 The self attention based [eigenvectors](https://en.wikipedia.org/wiki/Eigenvalues_and_eigenvectors) do not have the same magnitude as the principal eigenvector, only the same angle.
 The angle between the vectors is smaller when [softmax](https://en.wikipedia.org/wiki/Softmax_function) isn't used.
-See code for details.
+The experiment is in `main.go`. The softmax-free case is proved in [Proof](#proof).
 
 ## Algorithm
 The [iris](https://en.wikipedia.org/wiki/Iris_flower_data_set) dataset is used alongside randomly generated datasets.
@@ -14,6 +14,26 @@ For each dataset the [adjacency matrix](https://en.wikipedia.org/wiki/Adjacency_
 The eigenvectors and eigenvalues of the adjacency matrix are computed.
 To compute self attention, the adjacency matrix and the softmax of the adjacency matrix are multiplied by the input dataset.
 The [cosine similarity](https://en.wikipedia.org/wiki/Cosine_similarity) is then computed between the eigenvectors and the vectors computed with self attention.
+
+## Proof
+
+[`lean/Lemma/Attention.lean`](lean/Lemma/Attention.lean) proves the case with no input transforms and no softmax. It is Lean 4.37.1 with mathlib v4.37.1.
+
+```sh
+cd lean
+lake exe cache get
+lake build Lemma
+```
+
+With softmax off, attention on a column `a` of the sample matrix `A` is multiplication by the Gram matrix `G = A Aᵀ`. When every entry of `A` is positive:
+
+- `G` is symmetric, positive semidefinite, and entrywise positive. Its largest eigenvalue is simple and has a strictly positive unit eigenvector `v`.
+- One multiplication by `G` does not decrease the squared cosine with `v`.
+- Further multiplications make that cosine tend to 1. The magnitude stays different from the magnitude of `v`.
+- The cosine with an eigenvector for any strictly smaller eigenvalue tends to 0.
+- When `A` has one column, one multiplication is a positive multiple of `v`.
+
+The iris samples have four features, so the tables record the first step of that iteration. After `k` steps the squared cosine is `1 / (1 + Σᵢ≠p (λᵢ/λ)^{2k} (cᵢ/cₚ)²)`, which puts the no-softmax values near 0.999. Row softmax uses a different positive matrix, and those columns are the measurements in the tables below. The third table stays near 0.8 because the program takes the componentwise absolute value of a non-principal eigenvector. The proof compares the iterate with the eigenvector itself, and that cosine tends to 0.
 
 ## Results
 ### Summary
