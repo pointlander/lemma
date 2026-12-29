@@ -5,5 +5,8 @@
 *.test
 *.out
 
+# Trained language-model parameters.
+weights.bin
+
 # Lake package cache and build outputs.
 lean/.lake/

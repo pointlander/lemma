@@ -12,8 +12,11 @@
 // logit is the dot product of a 64-wide projection with the word vector, plus
 // the frozen training unigram bias. Word vectors take a tenth of the Adam step.
 // Products are float32 SIMD. The default run is one pass over the training prefix.
+// The parameters and vocabulary are written to weights.bin. With -infer the
+// program loads that file and continues the prompt.
 //
 //	GOEXPERIMENT=simd go run ./lm
+//	GOEXPERIMENT=simd go run ./lm -infer
 package main
 
 import (
@@ -44,8 +47,15 @@ func main() {
 	prompt := flag.String("prompt", "To be, or not to be", "text to continue")
 	genN := flag.Int("gen", 40, "words to generate after training")
 	temp := flag.Float64("temp", 1, "sampling temperature")
+	infer := flag.Bool("infer", false, "load weights.bin and continue the prompt")
 	flag.Parse()
-	if err := run(*file, *prompt, *steps, *batch, *evalN, *every, *genN, *lr, *temp, *seed); err != nil {
+	var err error
+	if *infer {
+		err = inferRun(*prompt, *genN, *temp, *seed)
+	} else {
+		err = run(*file, *prompt, *steps, *batch, *evalN, *every, *genN, *lr, *temp, *seed)
+	}
+	if err != nil {
 		fmt.Fprintf(os.Stderr, "lm: %s\n", err)
 		os.Exit(1)
 	}
@@ -131,9 +141,38 @@ func run(path, prompt string, steps, batch, evalN, every, genN int, lr, temp flo
 			trainSum = 0
 		}
 	}
+	if err := saveWeights(weightsFile, m, corpus.Words); err != nil {
+		return err
+	}
+	fmt.Printf("saved %s\n", weightsFile)
 	if genN > 0 {
 		fmt.Println(generate(m, corpus, prompt, genN, float32(temp), rng, sc))
 	}
+	return nil
+}
+
+func inferRun(prompt string, genN int, temp float64, seed int64) error {
+	if genN < 0 {
+		return fmt.Errorf("gen must be non-negative")
+	}
+	if !(temp > 0) {
+		return fmt.Errorf("temperature must be positive")
+	}
+	path := weightsFile
+	m, words, err := loadWeights(path)
+	if err != nil && os.IsNotExist(err) {
+		path = "../" + weightsFile
+		m, words, err = loadWeights(path)
+	}
+	if err != nil {
+		return err
+	}
+	fmt.Printf("loaded %s  parameters %d  vocab %d\n", path, m.parameters(), m.Vocab)
+	if genN == 0 {
+		return nil
+	}
+	rng := rand.New(rand.NewSource(seed))
+	fmt.Println(generate(m, corpusFromWords(words), prompt, genN, float32(temp), rng, newScratch(m)))
 	return nil
 }
 

@@ -30,12 +30,12 @@ type Model struct {
 	B2     []float32
 }
 
-func newModel(vocab, dim, ctx, hidden int, rng *rand.Rand) *Model {
+func allocModel(vocab, dim, ctx, hidden int) *Model {
 	if vocab < 1 || dim < 1 || ctx < 1 || hidden < 1 {
 		panic("model size")
 	}
 	in := ctx * dim
-	m := &Model{
+	return &Model{
 		Vocab: vocab, Dim: dim, Ctx: ctx, Hidden: hidden, In: in,
 		Emb: make([]float32, vocab*dim),
 		W1:  make([]float32, hidden*in),
@@ -44,11 +44,15 @@ func newModel(vocab, dim, ctx, hidden int, rng *rand.Rand) *Model {
 		Bp:  make([]float32, dim),
 		B2:  make([]float32, vocab),
 	}
+}
+
+func newModel(vocab, dim, ctx, hidden int, rng *rand.Rand) *Model {
+	m := allocModel(vocab, dim, ctx, hidden)
 	stdEmb := 1 / math.Sqrt(float64(dim))
 	for i := range m.Emb {
 		m.Emb[i] = float32(rng.NormFloat64() * stdEmb)
 	}
-	std1 := math.Sqrt(1 / float64(in))
+	std1 := math.Sqrt(1 / float64(m.In))
 	for i := range m.W1 {
 		m.W1[i] = float32(rng.NormFloat64() * std1)
 	}
