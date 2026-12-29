@@ -95,8 +95,12 @@ func stripGutenberg(s string) string {
 	return s
 }
 
+// tokenize splits text into words. An apostrophe stays inside a word when it
+// sits between letters or digits, as in hear’st. Every other punctuation mark
+// is its own word.
 func tokenize(text string) []string {
-	words := make([]string, 0, len(text)/6)
+	rs := []rune(text)
+	words := make([]string, 0, len(rs)/5)
 	var b strings.Builder
 	flush := func() {
 		if b.Len() == 0 {
@@ -108,15 +112,30 @@ func tokenize(text string) []string {
 			words = append(words, w)
 		}
 	}
-	for _, r := range text {
-		if unicode.IsLetter(r) || unicode.IsDigit(r) || r == '\'' || r == '’' {
+	for i, r := range rs {
+		if isWordRune(r) {
+			b.WriteRune(r)
+			continue
+		}
+		if isApostrophe(r) && b.Len() > 0 && i+1 < len(rs) && isWordRune(rs[i+1]) {
 			b.WriteRune(r)
 			continue
 		}
 		flush()
+		if unicode.IsPunct(r) {
+			words = append(words, string(r))
+		}
 	}
 	flush()
 	return words
+}
+
+func isWordRune(r rune) bool {
+	return unicode.IsLetter(r) || unicode.IsDigit(r)
+}
+
+func isApostrophe(r rune) bool {
+	return r == '\'' || r == '’'
 }
 
 func hasLetterOrDigit(w string) bool {

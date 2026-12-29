@@ -46,14 +46,27 @@ func TestCorpusSplit(t *testing.T) {
 }
 
 func TestTokenize(t *testing.T) {
-	got := tokenize("To be, or not to be.")
-	want := []string{"To", "be", "or", "not", "to", "be"}
-	if len(got) != len(want) {
-		t.Fatalf("got %v", got)
+	cases := []struct {
+		in   string
+		want []string
+	}{
+		{"To be, or not to be.", []string{"To", "be", ",", "or", "not", "to", "be", "."}},
+		{"hear\u2019st", []string{"hear\u2019st"}},
+		{"well-tuned", []string{"well", "-", "tuned"}},
+		{"[_Exit._]", []string{"[", "_", "Exit", ".", "_", "]"}},
+		{"\u2018Thou\u2019.", []string{"\u2018", "Thou", "\u2019", "."}},
+		{"th\u2019 expense", []string{"th", "\u2019", "expense"}},
+		{"\u2019tis", []string{"\u2019", "tis"}},
 	}
-	for i := range want {
-		if got[i] != want[i] {
-			t.Fatalf("got %v", got)
+	for _, tc := range cases {
+		got := tokenize(tc.in)
+		if len(got) != len(tc.want) {
+			t.Fatalf("%q got %v", tc.in, got)
+		}
+		for i := range tc.want {
+			if got[i] != tc.want[i] {
+				t.Fatalf("%q got %v", tc.in, got)
+			}
 		}
 	}
 }
