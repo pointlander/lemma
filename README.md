@@ -33,7 +33,37 @@ With softmax off, attention on a column `a` of the sample matrix `A` is multipli
 - The cosine with an eigenvector for any strictly smaller eigenvalue tends to 0.
 - When `A` has one column, one multiplication is a positive multiple of `v`.
 
-The iris samples have four features, so the tables record the first step of that iteration. After `k` steps the squared cosine is `1 / (1 + Σᵢ≠p (λᵢ/λ)^{2k} (cᵢ/cₚ)²)`, which puts the no-softmax values near 0.999. Row softmax uses a different positive matrix, and those columns are the measurements in the tables below. The third table stays near 0.8 because the program takes the componentwise absolute value of a non-principal eigenvector. The proof compares the iterate with the eigenvector itself, and that cosine tends to 0.
+The iris samples have four features, so the tables below record the first step of that iteration. After `k` steps the squared cosine is `1 / (1 + Σᵢ≠p (λᵢ/λ)^{2k} (cᵢ/cₚ)²)`, which puts the no-softmax values near 0.999. The measured powers are in [Iteration](#iteration). Row softmax uses a different positive matrix, and those columns are the measurements in the tables below. The third table stays near 0.8 because the program takes the componentwise absolute value of a non-principal eigenvector. The proof compares the iterate with the eigenvector itself, and that cosine tends to 0.
+
+## Iteration
+
+`go run .` multiplies the Gram matrix by itself and compares each power with the eigenvectors. `G` starts as `A Aᵀ`. Each step replaces the working matrix by its product with `G`, then multiplies by `A` in the same way as softmax-free attention. `k = 0` is the raw feature column. The principal cosine is with the positive unit eigenvector for the largest eigenvalue. The next cosine is with the eigenvector for the second-largest eigenvalue.
+
+On the iris samples the magnitude grows by about the dominant eigenvalue at every step, the principal cosine moves to 1, and the next cosine falls toward 0:
+
+|k              |eigenvalue     |mag eigenvector |mag G^k a      |cosine principal |cosine next    |
+| -----------:  | -----------:  | -----------:   | -----------:  | -----------:    | -----------:  |
+|0              |9206.530596    |1.000000        |7.227621e+01   |0.997217196893   |7.008902e-02   |
+|1              |9206.530596    |1.000000        |6.635633e+05   |0.999997124480   |2.397923e-03   |
+|2              |9206.530596    |1.000000        |6.109098e+09   |0.999999996653   |8.181117e-05   |
+|4              |9206.530596    |1.000000        |5.178084e+17   |1.000000000000   |9.522807e-08   |
+|8              |9206.530596    |1.000000        |3.720087e+33   |1.000000000000   |1.291751e-13   |
+|16             |9206.530596    |1.000000        |1.920088e+65   |1.000000000000   |8.718630e-17   |
+
+`G^1` on iris is the softmax-free product in the tables below: magnitude `663563.299286`, cosine `0.999997`.
+
+The same powers on the iris set and the 128 random sets:
+
+|k              |outside cosine 0.99 |min cosine principal |max abs cosine next |
+| -----------:  | -----------:       | -----------:        | -----------:       |
+|0              |128/129             |0.853871749502       |4.954445e-01        |
+|1              |0/129               |0.998167286166       |5.782628e-02        |
+|2              |0/129               |0.999981509278       |5.941015e-03        |
+|4              |0/129               |0.999999997972       |6.362637e-05        |
+|8              |0/129               |1.000000000000       |8.055467e-09        |
+|16             |0/129               |1.000000000000       |2.485295e-16        |
+
+The program prints one row per dataset for these powers. The first row is iris.
 
 ## Results
 ### Summary
