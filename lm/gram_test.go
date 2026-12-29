@@ -33,12 +33,28 @@ func TestGramRankOne(t *testing.T) {
 	}
 	gs := newGram(ctx, dim)
 	gramForward(A, &gs)
-	// Every row is the same vector v. After rescaling, G2 v = sqrt(ctx) v,
-	// and the residual makes each row of Y equal to (1+sqrt(ctx)) v.
+	// Every row is the unit vector v, so N = A. After rescaling,
+	// G2 N = sqrt(ctx) v, and the residual makes Y = (1+sqrt(ctx)) v.
 	gain := 1 + float32(math.Sqrt(float64(ctx)))
 	for i := range A {
 		if math.Abs(float64(gs.Y[i]-gain*A[i])) > 1e-4 {
 			t.Fatalf("Y[%d]=%g want %g", i, gs.Y[i], gain*A[i])
+		}
+	}
+	for i := 0; i < ctx; i++ {
+		A[i*dim] = 2
+	}
+	gramForward(A, &gs)
+	// Length 2. The mix is sqrt(ctx) in the unit direction, added to v.
+	want := float32(2 + math.Sqrt(float64(ctx)))
+	for i := 0; i < ctx; i++ {
+		if math.Abs(float64(gs.Y[i*dim]-want)) > 1e-4 {
+			t.Fatalf("Y[%d]=%g want %g", i*dim, gs.Y[i*dim], want)
+		}
+		for j := 1; j < dim; j++ {
+			if gs.Y[i*dim+j] != 0 {
+				t.Fatalf("Y[%d]=%g", i*dim+j, gs.Y[i*dim+j])
+			}
 		}
 	}
 }
@@ -138,6 +154,44 @@ func TestUnigramBias(t *testing.T) {
 	want := float32(-math.Log(4.0 / 10.0))
 	if math.Abs(float64(got-want)) > 1e-4 {
 		t.Fatalf("nll %g want %g", got, want)
+	}
+}
+
+func TestBiasStaysPut(t *testing.T) {
+	rng := rand.New(rand.NewSource(7))
+	const vocab, dim, ctx, hidden = 5, 4, 3, 4
+	m := newModel(vocab, dim, ctx, hidden, rng)
+	seq := make([]int, 40)
+	for i := range seq {
+		seq[i] = 1 + rng.Intn(vocab-1)
+	}
+	c := &Corpus{Words: []string{"<unk>", "a", "b", "c", "d"}, Seq: seq, Train: 30}
+	m.setUnigramBias(c)
+	b2 := append([]float32(nil), m.B2...)
+	emb := append([]float32(nil), m.Emb...)
+	w1 := append([]float32(nil), m.W1...)
+	tr := newTrainer(m, 1e-2, 1)
+	tr.step(c.batch(4, ctx, rng))
+	for i := range b2 {
+		if m.B2[i] != b2[i] {
+			t.Fatalf("B2[%d] = %g, was %g", i, m.B2[i], b2[i])
+		}
+	}
+	moved := false
+	for i := range emb {
+		if m.Emb[i] != emb[i] {
+			moved = true
+			break
+		}
+	}
+	for i := range w1 {
+		if m.W1[i] != w1[i] {
+			moved = true
+			break
+		}
+	}
+	if !moved {
+		t.Fatal("no parameter moved")
 	}
 }
 

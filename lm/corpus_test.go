@@ -45,16 +45,22 @@ func TestCorpusSplit(t *testing.T) {
 	}
 }
 
+func TestPunctWord(t *testing.T) {
+	if !isPunctWord(",") || !isPunctWord(".") || isPunctWord("exit") || isPunctWord("hear\u2019st") || isPunctWord("") {
+		t.Fatal("punctuation check")
+	}
+}
+
 func TestTokenize(t *testing.T) {
 	cases := []struct {
 		in   string
 		want []string
 	}{
-		{"To be, or not to be.", []string{"To", "be", ",", "or", "not", "to", "be", "."}},
+		{"To be, or not to be.", []string{"to", "be", ",", "or", "not", "to", "be", "."}},
 		{"hear\u2019st", []string{"hear\u2019st"}},
 		{"well-tuned", []string{"well", "-", "tuned"}},
-		{"[_Exit._]", []string{"[", "_", "Exit", ".", "_", "]"}},
-		{"\u2018Thou\u2019.", []string{"\u2018", "Thou", "\u2019", "."}},
+		{"[_Exit._]", []string{"[", "_", "exit", ".", "_", "]"}},
+		{"\u2018Thou\u2019.", []string{"\u2018", "thou", "\u2019", "."}},
 		{"th\u2019 expense", []string{"th", "\u2019", "expense"}},
 		{"\u2019tis", []string{"\u2019", "tis"}},
 	}

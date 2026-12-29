@@ -5,12 +5,13 @@
 // Command lm trains a word language model on the first 90% of pg100.txt and
 // scores the last 10%.
 //
-// Each word is a 64-wide float32 vector drawn from a gaussian. The forward
-// pass stacks 100 word vectors into A, forms the Gram matrix G = A Aᵀ, squares
-// it once, and adds the product back onto A. A tanh feedforward layer reads
-// that residual. The next-word logit is the dot product of a 64-wide
-// projection with the word vector, plus the training unigram bias. Products
-// are float32 SIMD. The default run is one pass over the training prefix.
+// Each word is a 64-wide float32 vector drawn from a gaussian. Case is folded.
+// The forward pass stacks 100 word vectors into A, divides each row by its
+// length, forms the Gram matrix, squares it once, and adds that mix back onto
+// the original rows. A tanh feedforward layer reads the residual. The next-word
+// logit is the dot product of a 64-wide projection with the word vector, plus
+// the frozen training unigram bias. Word vectors take a tenth of the Adam step.
+// Products are float32 SIMD. The default run is one pass over the training prefix.
 //
 //	GOEXPERIMENT=simd go run ./lm
 package main
@@ -36,7 +37,7 @@ func main() {
 	file := flag.String("file", "pg100.txt", "training text")
 	steps := flag.Int("steps", 0, "Adam steps (0 means one pass over the training prefix)")
 	batch := flag.Int("batch", 32, "windows per step")
-	lr := flag.Float64("lr", 1e-3, "Adam step size")
+	lr := flag.Float64("lr", 1e-3, "Adam step size (word vectors use a tenth)")
 	seed := flag.Int64("seed", 1, "random seed")
 	evalN := flag.Int("eval", 256, "holdout windows")
 	every := flag.Int("every", 500, "steps between holdout scores")
@@ -77,15 +78,20 @@ func run(path, prompt string, steps, batch, evalN, every, genN int, lr, temp flo
 	m := newModel(len(corpus.Words), vecDim, context, hidden, rng)
 	m.setUnigramBias(corpus)
 	fmt.Printf("vectors %d  context %d  hidden %d  parameters %d\n", vecDim, context, hidden, m.parameters())
-	fmt.Printf("forward G = A Aᵀ, G2 = G^2, Y = A + G2 A, tanh, logits tied to word vectors\n")
+	fmt.Printf("forward N = row-normalized A, G = N Nᵀ, G2 = G^2, Y = A + G2 N, tanh, logits tied to word vectors\n")
 	fmt.Printf("steps %d  batch %d  windows %d\n", steps, batch, windows)
 
 	hold := corpus.holdoutExamples(context, evalN)
 	if len(hold) == 0 {
 		return fmt.Errorf("no holdout windows")
 	}
+	content := corpus.contentExamples(hold)
 	uni := corpus.unigramNLL(hold)
 	fmt.Printf("unigram holdout nll %.4f  ppl %.1f  on %d windows\n", uni, math.Exp(uni), len(hold))
+	if len(content) > 0 {
+		uniC := corpus.unigramNLL(content)
+		fmt.Printf("unigram content nll %.4f  ppl %.1f  on %d windows\n", uniC, math.Exp(uniC), len(content))
+	}
 
 	nw := runtime.GOMAXPROCS(0)
 	if nw > batch {
@@ -93,8 +99,22 @@ func run(path, prompt string, steps, batch, evalN, every, genN int, lr, temp flo
 	}
 	tr := newTrainer(m, float32(lr), nw)
 	sc := newScratch(m)
-	nll := meanNLL(m, hold, sc)
-	fmt.Printf("step 0 holdout nll %.4f  ppl %.1f\n", nll, math.Exp(nll))
+	report := func(step int, train float64, ms float64) {
+		nll := meanNLL(m, hold, sc)
+		if len(content) == 0 {
+			fmt.Printf("step %d holdout nll %.4f  ppl %.1f\n", step, nll, math.Exp(nll))
+			return
+		}
+		nllC := meanNLL(m, content, sc)
+		if step == 0 {
+			fmt.Printf("step 0 holdout nll %.4f  ppl %.1f  content nll %.4f  ppl %.1f\n",
+				nll, math.Exp(nll), nllC, math.Exp(nllC))
+			return
+		}
+		fmt.Printf("step %d train %.4f  holdout nll %.4f  ppl %.1f  content nll %.4f  ppl %.1f  %.1fms/step\n",
+			step, train, nll, math.Exp(nll), nllC, math.Exp(nllC), ms)
+	}
+	report(0, 0, 0)
 
 	tick := time.Now()
 	since := 0
@@ -105,9 +125,7 @@ func run(path, prompt string, steps, batch, evalN, every, genN int, lr, temp flo
 		since++
 		if step%every == 0 || step == steps {
 			el := time.Since(tick)
-			nll = meanNLL(m, hold, sc)
-			fmt.Printf("step %d train %.4f  holdout nll %.4f  ppl %.1f  %.1fms/step\n",
-				step, trainSum/float64(since), nll, math.Exp(nll), float64(el.Milliseconds())/float64(since))
+			report(step, trainSum/float64(since), float64(el.Milliseconds())/float64(since))
 			tick = time.Now()
 			since = 0
 			trainSum = 0

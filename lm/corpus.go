@@ -95,9 +95,9 @@ func stripGutenberg(s string) string {
 	return s
 }
 
-// tokenize splits text into words. An apostrophe stays inside a word when it
-// sits between letters or digits, as in hear’st. Every other punctuation mark
-// is its own word.
+// tokenize splits text into words and folds case. An apostrophe stays inside a
+// word when it sits between letters or digits, as in hear’st. Every other
+// punctuation mark is its own word.
 func tokenize(text string) []string {
 	rs := []rune(text)
 	words := make([]string, 0, len(rs)/5)
@@ -106,7 +106,7 @@ func tokenize(text string) []string {
 		if b.Len() == 0 {
 			return
 		}
-		w := b.String()
+		w := strings.ToLower(b.String())
 		b.Reset()
 		if hasLetterOrDigit(w) {
 			words = append(words, w)
@@ -136,6 +136,30 @@ func isWordRune(r rune) bool {
 
 func isApostrophe(r rune) bool {
 	return r == '\'' || r == '’'
+}
+
+func isPunctWord(w string) bool {
+	if w == "" {
+		return false
+	}
+	for _, r := range w {
+		if !unicode.IsPunct(r) {
+			return false
+		}
+	}
+	return true
+}
+
+// contentExamples keeps windows whose target is not punctuation.
+func (c *Corpus) contentExamples(exs []example) []example {
+	out := make([]example, 0, len(exs))
+	for _, ex := range exs {
+		if ex.target < 0 || ex.target >= len(c.Words) || isPunctWord(c.Words[ex.target]) {
+			continue
+		}
+		out = append(out, ex)
+	}
+	return out
 }
 
 func hasLetterOrDigit(w string) bool {

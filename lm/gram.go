@@ -8,22 +8,27 @@ import "math"
 
 // gramState holds one window's Gram square.
 //
-// A is the context matrix, one word vector per row. The forward pass computes
+// A is the context matrix, one word vector per row. N is A with each row
+// divided by its length, so the Gram is a matrix of cosines. The forward
+// pass computes
 //
-//	G = A Aᵀ
+//	G = N Nᵀ
 //	G2 = G G
-//	Y = A + G2 A
+//	Y = A + G2 N
 //
 // and rescales G and G2 so each has Frobenius norm sqrt(ctx). The positive
-// scales keep the products inside float32. The residual A leaves each word in
-// its own row, so the square mixes the window without replacing it.
+// scales keep the products inside float32. The residual A leaves each word,
+// at its own length, in its own row.
 type gramState struct {
 	ctx, dim int
 	scale    float32
 	sG, s2   float32
+	scales   []float32
 	G, G2    []float32
+	N        []float32
 	Y        []float32
 	dY, dA   []float32
+	dN       []float32
 	T        []float32
 	dG, dG2  []float32
 	tmp      []float32
@@ -37,9 +42,11 @@ func newGram(ctx, dim int) gramState {
 	a := func(k int) []float32 { return make([]float32, k) }
 	return gramState{
 		ctx: ctx, dim: dim,
-		scale: float32(math.Sqrt(float64(ctx))),
-		G:     a(n), G2: a(n),
-		Y: a(ctx * dim), dY: a(ctx * dim), dA: a(ctx * dim), tmp: a(ctx * dim),
+		scale:  float32(math.Sqrt(float64(ctx))),
+		scales: a(ctx),
+		G:      a(n), G2: a(n),
+		N: a(ctx * dim),
+		Y: a(ctx * dim), dY: a(ctx * dim), dA: a(ctx * dim), dN: a(ctx * dim), tmp: a(ctx * dim),
 		T: a(n), dG: a(n), dG2: a(n),
 	}
 }
@@ -58,18 +65,44 @@ func (gs *gramState) normalize(x []float32) float32 {
 	return s
 }
 
-// gramForward writes Y = A + G2 A into gs.Y.
+// rowNormalize writes each row of A divided by its length into N.
+// A vanishing row is cleared and its scale is 0.
+func (gs *gramState) rowNormalize(A []float32) {
+	ctx, dim := gs.ctx, gs.dim
+	for i := 0; i < ctx; i++ {
+		row := A[i*dim : (i+1)*dim]
+		var ss float64
+		for _, v := range row {
+			ss += float64(v) * float64(v)
+		}
+		s := math.Sqrt(ss)
+		dst := gs.N[i*dim : (i+1)*dim]
+		if !(s >= minScale) {
+			clear(dst)
+			gs.scales[i] = 0
+			continue
+		}
+		gs.scales[i] = float32(s)
+		inv := float32(1 / s)
+		for j, v := range row {
+			dst[j] = v * inv
+		}
+	}
+}
+
+// gramForward writes Y = A + G2 N into gs.Y.
 // A is [ctx, dim] row-major and is not modified.
 func gramForward(A []float32, gs *gramState) {
 	ctx, dim := gs.ctx, gs.dim
 	if len(A) < ctx*dim {
 		panic("gram A")
 	}
-	mulBT(A, ctx, dim, A, ctx, gs.G)
+	gs.rowNormalize(A)
+	mulBT(gs.N, ctx, dim, gs.N, ctx, gs.G)
 	gs.sG = gs.normalize(gs.G)
 	mul(gs.G, ctx, ctx, gs.G, ctx, gs.G2)
 	gs.s2 = gs.normalize(gs.G2)
-	mul(gs.G2, ctx, ctx, A, dim, gs.Y)
+	mul(gs.G2, ctx, ctx, gs.N, dim, gs.Y)
 	for i := range gs.Y {
 		gs.Y[i] += A[i]
 	}
@@ -83,10 +116,9 @@ func gramBackward(A []float32, gs *gramState) {
 	if gs.s2 == 0 || gs.sG == 0 {
 		return
 	}
-	// The added term is G2 A, and G2 is symmetric.
-	mulBT(gs.dY, ctx, dim, A, ctx, gs.dG2)
-	mul(gs.G2, ctx, ctx, gs.dY, dim, gs.tmp)
-	axpy(gs.dA, gs.tmp, 1)
+	// The added term is G2 N, and G2 is symmetric.
+	mulBT(gs.dY, ctx, dim, gs.N, ctx, gs.dG2)
+	mul(gs.G2, ctx, ctx, gs.dY, dim, gs.dN)
 	normBackward(gs.dG2, gs.G2, gs.s2, gs.scale, gs.T)
 
 	// G2 raw = G G.
@@ -95,11 +127,34 @@ func gramBackward(A []float32, gs *gramState) {
 	axpy(gs.dG, gs.dG2, 1)
 	normBackward(gs.dG, gs.G, gs.sG, gs.scale, gs.T)
 
-	// G raw = A Aᵀ, so dA += dG A + dGᵀ A.
-	mul(gs.T, ctx, ctx, A, dim, gs.tmp)
-	axpy(gs.dA, gs.tmp, 1)
-	mulAT(gs.T, ctx, ctx, A, dim, gs.tmp)
-	axpy(gs.dA, gs.tmp, 1)
+	// G raw = N Nᵀ, so dN += dG N + dGᵀ N.
+	mul(gs.T, ctx, ctx, gs.N, dim, gs.tmp)
+	axpy(gs.dN, gs.tmp, 1)
+	mulAT(gs.T, ctx, ctx, gs.N, dim, gs.tmp)
+	axpy(gs.dN, gs.tmp, 1)
+	gs.rowNormBackward()
+}
+
+// rowNormBackward adds the derivative of N = row-normalized A into dA.
+func (gs *gramState) rowNormBackward() {
+	ctx, dim := gs.ctx, gs.dim
+	for i := 0; i < ctx; i++ {
+		s := float64(gs.scales[i])
+		if s == 0 {
+			continue
+		}
+		n := gs.N[i*dim : (i+1)*dim]
+		g := gs.dN[i*dim : (i+1)*dim]
+		var dot float64
+		for j := 0; j < dim; j++ {
+			dot += float64(n[j]) * float64(g[j])
+		}
+		inv := 1 / s
+		dst := gs.dA[i*dim : (i+1)*dim]
+		for j := 0; j < dim; j++ {
+			dst[j] += float32((float64(g[j]) - float64(n[j])*dot) * inv)
+		}
+	}
 }
 
 // normBackward writes the derivative of M given the derivative of M retargeted

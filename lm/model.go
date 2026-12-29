@@ -12,10 +12,10 @@ import (
 // Model is a next-word predictor.
 //
 // Rows of a context are 64-wide gaussian word vectors. gramForward mixes
-// them with the residual A + G² A. One tanh feedforward layer reads that
-// product and a linear map sends the hidden state to 64 dimensions. The
-// logit of a word is the dot product of that vector with the word vector,
-// plus a bias set to the training unigram.
+// the row-normalized window and adds that mix back onto the original rows.
+// One tanh feedforward layer reads the residual and a linear map sends the
+// hidden state to 64 dimensions. The logit of a word is the dot product of
+// that vector with the word vector, plus a bias set to the training unigram.
 type Model struct {
 	Vocab  int
 	Dim    int

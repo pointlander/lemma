@@ -9,19 +9,29 @@ import (
 	"sync"
 )
 
-const gradClip = 1
+const (
+	gradClip = 1
+	// embStep is the word-vector Adam step as a fraction of the main step.
+	// The unigram bias is frozen, so its scale is 0.
+	embStep = 0.1
+)
 
 type adam struct {
 	lr, b1, b2, eps float32
+	scale           []float32
 	t               int
 	m, v            [][]float32
 }
 
-func newAdam(params [][]float32, lr float32) *adam {
+func newAdam(params [][]float32, lr float32, scales []float32) *adam {
+	if len(scales) != len(params) {
+		panic("adam scales")
+	}
 	a := &adam{
 		lr: lr, b1: 0.9, b2: 0.999, eps: 1e-8,
-		m: make([][]float32, len(params)),
-		v: make([][]float32, len(params)),
+		scale: scales,
+		m:     make([][]float32, len(params)),
+		v:     make([][]float32, len(params)),
 	}
 	for i, p := range params {
 		a.m[i] = make([]float32, len(p))
@@ -35,14 +45,18 @@ func (a *adam) step(params, grads [][]float32) {
 	bc1 := float32(1 - math.Pow(float64(a.b1), float64(a.t)))
 	bc2 := float32(1 - math.Pow(float64(a.b2), float64(a.t)))
 	for k, p := range params {
+		if a.scale[k] == 0 {
+			continue
+		}
 		m, v, g := a.m[k], a.v[k], grads[k]
+		step := a.lr * a.scale[k]
 		for i := range p {
 			gi := g[i]
 			m[i] = a.b1*m[i] + (1-a.b1)*gi
 			v[i] = a.b2*v[i] + (1-a.b2)*gi*gi
 			mh := m[i] / bc1
 			vh := v[i] / bc2
-			p[i] -= a.lr * mh / (sqrt32(vh) + a.eps)
+			p[i] -= step * mh / (sqrt32(vh) + a.eps)
 		}
 	}
 }
@@ -103,7 +117,9 @@ func newTrainer(m *Model, lr float32, nWorker int) *trainer {
 	for i, p := range params {
 		acc[i] = make([]float32, len(p))
 	}
-	return &trainer{m: m, opt: newAdam(m.tensors(), lr), workers: ws, acc: acc}
+	// Emb, W1, B1, Wp, Bp, B2. The unigram bias does not take a step.
+	scales := []float32{embStep, 1, 1, 1, 1, 0}
+	return &trainer{m: m, opt: newAdam(params, lr, scales), workers: ws, acc: acc}
 }
 
 func (tr *trainer) step(batch []example) float32 {
@@ -139,6 +155,9 @@ func (tr *trainer) step(batch []example) float32 {
 	inv := float32(1 / float64(len(batch)))
 	for i := range tr.acc {
 		clear(tr.acc[i])
+		if tr.opt.scale[i] == 0 {
+			continue
+		}
 		for _, w := range tr.workers {
 			axpy(tr.acc[i], w.grads()[i], inv)
 		}
