@@ -52,7 +52,8 @@ type worker struct {
 	dEmb []float32
 	dW1  []float32
 	dB1  []float32
-	dW2  []float32
+	dWp  []float32
+	dBp  []float32
 	dB2  []float32
 }
 
@@ -62,7 +63,8 @@ func newWorker(m *Model) *worker {
 		dEmb: make([]float32, len(m.Emb)),
 		dW1:  make([]float32, len(m.W1)),
 		dB1:  make([]float32, len(m.B1)),
-		dW2:  make([]float32, len(m.W2)),
+		dWp:  make([]float32, len(m.Wp)),
+		dBp:  make([]float32, len(m.Bp)),
 		dB2:  make([]float32, len(m.B2)),
 	}
 }
@@ -71,12 +73,13 @@ func (w *worker) zero() {
 	clear(w.dEmb)
 	clear(w.dW1)
 	clear(w.dB1)
-	clear(w.dW2)
+	clear(w.dWp)
+	clear(w.dBp)
 	clear(w.dB2)
 }
 
 func (w *worker) grads() [][]float32 {
-	return [][]float32{w.dEmb, w.dW1, w.dB1, w.dW2, w.dB2}
+	return [][]float32{w.dEmb, w.dW1, w.dB1, w.dWp, w.dBp, w.dB2}
 }
 
 // trainer applies Adam to mean gradients of a batch.
@@ -95,8 +98,9 @@ func newTrainer(m *Model, lr float32, nWorker int) *trainer {
 	for i := range ws {
 		ws[i] = newWorker(m)
 	}
-	acc := make([][]float32, 5)
-	for i, p := range m.tensors() {
+	params := m.tensors()
+	acc := make([][]float32, len(params))
+	for i, p := range params {
 		acc[i] = make([]float32, len(p))
 	}
 	return &trainer{m: m, opt: newAdam(m.tensors(), lr), workers: ws, acc: acc}
@@ -119,7 +123,7 @@ func (tr *trainer) step(batch []example) float32 {
 			defer wg.Done()
 			var local float64
 			for ex := range jobs {
-				local += float64(tr.m.lossGrad(ex.ids, ex.target, w.sc, w.dEmb, w.dW1, w.dB1, w.dW2, w.dB2))
+				local += float64(tr.m.lossGrad(ex.ids, ex.target, w.sc, w.dEmb, w.dW1, w.dB1, w.dWp, w.dBp, w.dB2))
 			}
 			mu.Lock()
 			loss += local

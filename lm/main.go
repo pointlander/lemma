@@ -7,9 +7,10 @@
 //
 // Each word is a 64-wide float32 vector drawn from a gaussian. The forward
 // pass stacks 100 word vectors into A, forms the Gram matrix G = A Aᵀ, squares
-// that matrix twice, and multiplies by A. The product goes through one
-// feedforward layer with tanh activations and a linear map to next-word
-// logits. Products are float32 SIMD.
+// it once, and adds the product back onto A. A tanh feedforward layer reads
+// that residual. The next-word logit is the dot product of a 64-wide
+// projection with the word vector, plus the training unigram bias. Products
+// are float32 SIMD. The default run is one pass over the training prefix.
 //
 //	GOEXPERIMENT=simd go run ./lm
 package main
@@ -33,12 +34,12 @@ const (
 
 func main() {
 	file := flag.String("file", "pg100.txt", "training text")
-	steps := flag.Int("steps", 500, "Adam steps")
-	batch := flag.Int("batch", 8, "windows per step")
+	steps := flag.Int("steps", 0, "Adam steps (0 means one pass over the training prefix)")
+	batch := flag.Int("batch", 32, "windows per step")
 	lr := flag.Float64("lr", 1e-3, "Adam step size")
 	seed := flag.Int64("seed", 1, "random seed")
 	evalN := flag.Int("eval", 256, "holdout windows")
-	every := flag.Int("every", 50, "steps between holdout scores")
+	every := flag.Int("every", 500, "steps between holdout scores")
 	prompt := flag.String("prompt", "To be, or not to be", "text to continue")
 	genN := flag.Int("gen", 40, "words to generate after training")
 	temp := flag.Float64("temp", 1, "sampling temperature")
@@ -68,10 +69,16 @@ func run(path, prompt string, steps, batch, evalN, every, genN int, lr, temp flo
 	fmt.Printf("corpus %s words=%d train=%d hold=%d vocab=%d oov=%d\n",
 		path, len(corpus.Seq), corpus.Train, len(corpus.Seq)-corpus.Train, len(corpus.Words), corpus.OOV)
 
+	windows := corpus.Train - context
+	if steps == 0 {
+		steps = (windows + batch - 1) / batch
+	}
 	rng := rand.New(rand.NewSource(seed))
 	m := newModel(len(corpus.Words), vecDim, context, hidden, rng)
+	m.setUnigramBias(corpus)
 	fmt.Printf("vectors %d  context %d  hidden %d  parameters %d\n", vecDim, context, hidden, m.parameters())
-	fmt.Printf("forward G = A Aᵀ, square twice, Y = G^4 A, then tanh feedforward\n")
+	fmt.Printf("forward G = A Aᵀ, G2 = G^2, Y = A + G2 A, tanh, logits tied to word vectors\n")
+	fmt.Printf("steps %d  batch %d  windows %d\n", steps, batch, windows)
 
 	hold := corpus.holdoutExamples(context, evalN)
 	if len(hold) == 0 {

@@ -33,8 +33,9 @@ func TestGramRankOne(t *testing.T) {
 	}
 	gs := newGram(ctx, dim)
 	gramForward(A, &gs)
-	// Every row is the same vector v, so G^4 v is sqrt(ctx) v after rescaling.
-	gain := float32(math.Sqrt(float64(ctx)))
+	// Every row is the same vector v. After rescaling, G2 v = sqrt(ctx) v,
+	// and the residual makes each row of Y equal to (1+sqrt(ctx)) v.
+	gain := 1 + float32(math.Sqrt(float64(ctx)))
 	for i := range A {
 		if math.Abs(float64(gs.Y[i]-gain*A[i])) > 1e-4 {
 			t.Fatalf("Y[%d]=%g want %g", i, gs.Y[i], gain*A[i])
@@ -74,15 +75,19 @@ func TestGramGrad(t *testing.T) {
 func TestModelGrad(t *testing.T) {
 	rng := rand.New(rand.NewSource(2))
 	m := newModel(5, 3, 4, 3, rng)
+	for i := range m.Wp {
+		m.Wp[i] = 0.1
+	}
 	sc := newScratch(m)
 	ids := []int{1, 2, 3, 1}
 	target := 4
 	dEmb := make([]float32, len(m.Emb))
 	dW1 := make([]float32, len(m.W1))
 	dB1 := make([]float32, len(m.B1))
-	dW2 := make([]float32, len(m.W2))
+	dWp := make([]float32, len(m.Wp))
+	dBp := make([]float32, len(m.Bp))
 	dB2 := make([]float32, len(m.B2))
-	loss0 := m.lossGrad(ids, target, sc, dEmb, dW1, dB1, dW2, dB2)
+	loss0 := m.lossGrad(ids, target, sc, dEmb, dW1, dB1, dWp, dBp, dB2)
 	eps := float32(1e-3)
 	check := func(name string, p, g []float32, idx int) {
 		t.Helper()
@@ -96,8 +101,22 @@ func TestModelGrad(t *testing.T) {
 	}
 	check("emb", m.Emb, dEmb, ids[0]*m.Dim+1)
 	check("w1", m.W1, dW1, 7)
-	check("w2", m.W2, dW2, target*m.Hidden+1)
-	check("b1", m.B1, dB1, 2)
+	check("wp", m.Wp, dWp, 1)
+	check("b2", m.B2, dB2, target)
+}
+
+func TestUnigramBias(t *testing.T) {
+	rng := rand.New(rand.NewSource(4))
+	const vocab, dim, ctx, hidden = 4, 3, 2, 3
+	m := newModel(vocab, dim, ctx, hidden, rng)
+	seq := []int{1, 1, 1, 2, 2, 3}
+	c := &Corpus{Words: []string{"<unk>", "a", "b", "c"}, Seq: seq, Train: len(seq)}
+	m.setUnigramBias(c)
+	got := m.nll([]int{1, 2}, 1, newScratch(m))
+	want := float32(-math.Log(4.0 / 10.0))
+	if math.Abs(float64(got-want)) > 1e-4 {
+		t.Fatalf("nll %g want %g", got, want)
+	}
 }
 
 func TestTrainerStep(t *testing.T) {
