@@ -105,10 +105,32 @@ func TestModelGrad(t *testing.T) {
 	check("b2", m.B2, dB2, target)
 }
 
+func TestProjectionReachesW1(t *testing.T) {
+	rng := rand.New(rand.NewSource(6))
+	m := newModel(5, 3, 4, 3, rng)
+	sc := newScratch(m)
+	dEmb := make([]float32, len(m.Emb))
+	dW1 := make([]float32, len(m.W1))
+	dB1 := make([]float32, len(m.B1))
+	dWp := make([]float32, len(m.Wp))
+	dBp := make([]float32, len(m.Bp))
+	dB2 := make([]float32, len(m.B2))
+	m.lossGrad([]int{1, 2, 3, 1}, 4, sc, dEmb, dW1, dB1, dWp, dBp, dB2)
+	var sum float64
+	for _, g := range dW1 {
+		sum += float64(g) * float64(g)
+	}
+	if sum == 0 {
+		t.Fatal("W1 gradient is zero")
+	}
+}
+
 func TestUnigramBias(t *testing.T) {
 	rng := rand.New(rand.NewSource(4))
 	const vocab, dim, ctx, hidden = 4, 3, 2, 3
 	m := newModel(vocab, dim, ctx, hidden, rng)
+	// The identity is the bias alone. newModel draws a small Wp.
+	clear(m.Wp)
 	seq := []int{1, 1, 1, 2, 2, 3}
 	c := &Corpus{Words: []string{"<unk>", "a", "b", "c"}, Seq: seq, Train: len(seq)}
 	m.setUnigramBias(c)

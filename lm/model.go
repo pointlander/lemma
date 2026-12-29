@@ -52,7 +52,12 @@ func newModel(vocab, dim, ctx, hidden int, rng *rand.Rand) *Model {
 	for i := range m.W1 {
 		m.W1[i] = float32(rng.NormFloat64() * std1)
 	}
-	// Wp and Bp stay zero, so the initial logits are the unigram bias.
+	// A small Wp lets the tanh layer learn on the first step. Bp stays
+	// zero, so the initial logits stay near the unigram bias.
+	const wpStd = 0.01
+	for i := range m.Wp {
+		m.Wp[i] = float32(rng.NormFloat64() * wpStd)
+	}
 	return m
 }
 
