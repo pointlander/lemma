@@ -13,7 +13,8 @@
 // the frozen training unigram bias. Word vectors take a tenth of the Adam step.
 // Products are float32 SIMD. The default run is one pass over the training prefix.
 // The parameters and vocabulary are written to weights.bin. With -infer the
-// program loads that file and continues the prompt.
+// program loads that file, draws several continuations, and prints the most
+// probable.
 //
 //	GOEXPERIMENT=simd go run ./lm
 //	GOEXPERIMENT=simd go run ./lm -infer
@@ -47,11 +48,12 @@ func main() {
 	prompt := flag.String("prompt", "To be, or not to be", "text to continue")
 	genN := flag.Int("gen", 40, "words to generate after training")
 	temp := flag.Float64("temp", 1, "sampling temperature")
+	rollouts := flag.Int("rollouts", 8, "inference samples; the most probable is printed")
 	infer := flag.Bool("infer", false, "load weights.bin and continue the prompt")
 	flag.Parse()
 	var err error
 	if *infer {
-		err = inferRun(*prompt, *genN, *temp, *seed)
+		err = inferRun(*prompt, *genN, *rollouts, *temp, *seed)
 	} else {
 		err = run(*file, *prompt, *steps, *batch, *evalN, *every, *genN, *lr, *temp, *seed)
 	}
@@ -146,14 +148,18 @@ func run(path, prompt string, steps, batch, evalN, every, genN int, lr, temp flo
 	}
 	fmt.Printf("saved %s\n", weightsFile)
 	if genN > 0 {
-		fmt.Println(generate(m, corpus, prompt, genN, float32(temp), rng, sc))
+		text, _ := generate(m, corpus, prompt, genN, float32(temp), rng, sc)
+		fmt.Println(text)
 	}
 	return nil
 }
 
-func inferRun(prompt string, genN int, temp float64, seed int64) error {
+func inferRun(prompt string, genN, rollouts int, temp float64, seed int64) error {
 	if genN < 0 {
 		return fmt.Errorf("gen must be non-negative")
+	}
+	if rollouts < 1 {
+		return fmt.Errorf("rollouts must be at least 1")
 	}
 	if !(temp > 0) {
 		return fmt.Errorf("temperature must be positive")
@@ -172,17 +178,36 @@ func inferRun(prompt string, genN int, temp float64, seed int64) error {
 		return nil
 	}
 	rng := rand.New(rand.NewSource(seed))
-	fmt.Println(generate(m, corpusFromWords(words), prompt, genN, float32(temp), rng, newScratch(m)))
+	text, logp := bestGenerate(m, corpusFromWords(words), prompt, genN, rollouts, float32(temp), rng, newScratch(m))
+	fmt.Printf("logp %.2f  rollouts %d\n", logp, rollouts)
+	fmt.Println(text)
 	return nil
 }
 
-func generate(m *Model, c *Corpus, prompt string, n int, temp float32, rng *rand.Rand, sc *scratch) string {
+// bestGenerate draws k continuations and returns the one with the highest
+// model log probability. The score is the sum of log p of the generated
+// tokens under the untempered next-word distribution.
+func bestGenerate(m *Model, c *Corpus, prompt string, n, k int, temp float32, rng *rand.Rand, sc *scratch) (string, float64) {
+	bestLogp := math.Inf(-1)
+	best := ""
+	for range k {
+		text, logp := generate(m, c, prompt, n, temp, rng, sc)
+		if logp > bestLogp {
+			bestLogp = logp
+			best = text
+		}
+	}
+	return best, bestLogp
+}
+
+func generate(m *Model, c *Corpus, prompt string, n int, temp float32, rng *rand.Rand, sc *scratch) (string, float64) {
 	ids := c.encode(tokenize(prompt))
 	words := tokenize(prompt)
 	if len(words) == 0 {
 		words = []string{"<unk>"}
 		ids = []int{unkID}
 	}
+	var logp float64
 	for range n {
 		window := make([]int, m.Ctx)
 		for i := range window {
@@ -196,10 +221,11 @@ func generate(m *Model, c *Corpus, prompt string, n int, temp float32, rng *rand
 		m.gather(window, sc.A)
 		m.forward(sc.A, sc)
 		next := draw(sc.prob, temp, rng)
+		logp -= float64(nllAt(sc.prob, next))
 		ids = append(ids, next)
 		words = append(words, mWord(c, next))
 	}
-	return strings.Join(words, " ")
+	return strings.Join(words, " "), logp
 }
 
 func mWord(c *Corpus, id int) string {
