@@ -4,9 +4,9 @@
 
 // Command symbolic prints the principal eigenvector of a matrix of strings.
 //
-// Each string is a strictly positive vector of character counts. A row is the
-// sum of its strings. The Gram matrix is G = A Aᵀ, and repeated multiplication
-// by G aligns a positive vector with the principal eigenvector of G.
+// The product of two strings is concatenation. The sum is the longer string,
+// or the lexicographically larger one when the lengths match. G = A Aᵀ and
+// the eigenvector are computed with those operations alone.
 //
 //	go run ./symbolic
 //	go run ./symbolic -file matrix.txt
@@ -21,32 +21,26 @@ import (
 
 func main() {
 	file := flag.String("file", "", "matrix file, one row per line")
-	steps := flag.Int("steps", 16, "multiplications by the Gram matrix")
 	flag.Parse()
 	rows, err := load(*file)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "symbolic: %s\n", err)
 		os.Exit(1)
 	}
-	m, err := build(rows)
+	g, err := gram(rows)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "symbolic: %s\n", err)
 		os.Exit(1)
 	}
-	v := principal(m.g, *steps)
-	fmt.Printf("rows %d  cols %d  alphabet %d  steps %d\n", len(m.rows), len(m.rows[0]), len(m.alphabet), *steps)
-	if len(m.alphabet) == 0 {
-		fmt.Println("alphabet (none)")
-	} else {
-		chars := make([]string, len(m.alphabet))
-		for i, r := range m.alphabet {
-			chars[i] = string(r)
-		}
-		fmt.Printf("alphabet %s\n", strings.Join(chars, " "))
+	v, s := eigenvector(g)
+	fmt.Printf("rows %d  cols %d\n", len(rows), len(rows[0]))
+	fmt.Println("Gram matrix G = A Aᵀ")
+	for _, row := range g {
+		fmt.Println(strings.Join(row, "  "))
 	}
-	fmt.Println("eigenvector of G = A Aᵀ")
-	for i, row := range m.rows {
-		fmt.Printf("% .6f  %s\n", v[i], strings.Join(row, " "))
+	fmt.Println("eigenvector")
+	for i, row := range rows {
+		fmt.Printf("%s  -> %d  %s\n", v[i], s[i], strings.Join(row, " "))
 	}
 }
 
@@ -56,8 +50,7 @@ func load(path string) ([][]string, error) {
 	}
 	f, err := os.Open(path)
 	if err != nil {
-		alt := "../" + path
-		f, err = os.Open(alt)
+		f, err = os.Open("../" + path)
 		if err != nil {
 			return nil, err
 		}
@@ -66,7 +59,7 @@ func load(path string) ([][]string, error) {
 	return parse(f)
 }
 
-// demo is a small matrix whose rows are not the same bag of characters.
+// demo is a small matrix whose rows are different strings.
 var demo = [][]string{
 	{"king", "king", "henry"},
 	{"henry", "war", "war"},

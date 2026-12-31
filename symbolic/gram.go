@@ -8,135 +8,134 @@ import (
 	"bufio"
 	"fmt"
 	"io"
-	"math"
-	"slices"
 	"strings"
 	"unicode/utf8"
 )
 
-// embed is one row of positive character counts, in alphabet order.
-// Every coordinate starts at 1, so a string that omits a character stays positive.
-type matrix struct {
-	rows     [][]string
-	alphabet []rune
-	a        [][]float64 // rows × alphabet
-	g        [][]float64 // A Aᵀ
+// Strings are a semiring. The product is concatenation. The sum is the longer
+// string, and, for equal lengths, the lexicographically larger one. Every
+// comparison walks the strings. G = A Aᵀ is built in this semiring, and the
+// principal eigenvector is a vector of strings, one per row.
+
+func mul(a, b string) string {
+	return a + b
 }
 
-func build(rows [][]string) (matrix, error) {
+// cmp reports the semiring order: longer first, then lexicographic.
+// It returns 1 when a is strictly above b, -1 when b is strictly above a.
+func cmp(a, b string) int {
+	i, j := 0, 0
+	for i < len(a) && j < len(b) {
+		_, aw := utf8.DecodeRuneInString(a[i:])
+		_, bw := utf8.DecodeRuneInString(b[j:])
+		i += aw
+		j += bw
+	}
+	switch {
+	case i < len(a):
+		return 1
+	case j < len(b):
+		return -1
+	}
+	i, j = 0, 0
+	for i < len(a) {
+		ar, aw := utf8.DecodeRuneInString(a[i:])
+		br, bw := utf8.DecodeRuneInString(b[j:])
+		if ar < br {
+			return -1
+		}
+		if ar > br {
+			return 1
+		}
+		i += aw
+		j += bw
+	}
+	return 0
+}
+
+func add(a, b string) string {
+	if cmp(a, b) >= 0 {
+		return a
+	}
+	return b
+}
+
+func gram(rows [][]string) ([][]string, error) {
 	if len(rows) == 0 {
-		return matrix{}, fmt.Errorf("empty matrix")
+		return nil, fmt.Errorf("empty matrix")
 	}
 	width := len(rows[0])
 	if width == 0 {
-		return matrix{}, fmt.Errorf("empty row")
+		return nil, fmt.Errorf("empty row")
 	}
 	for i, row := range rows {
 		if len(row) != width {
-			return matrix{}, fmt.Errorf("row %d has %d columns, row 0 has %d", i, len(row), width)
+			return nil, fmt.Errorf("row %d has %d columns, row 0 has %d", i, len(row), width)
 		}
 	}
-	alpha := alphabet(rows)
-	index := make(map[rune]int, len(alpha))
-	for i, r := range alpha {
-		index[r] = i
-	}
-	a := make([][]float64, len(rows))
-	for i, row := range rows {
-		a[i] = embedRow(row, index, len(alpha))
-	}
-	return matrix{rows: rows, alphabet: alpha, a: a, g: gram(a)}, nil
-}
-
-func alphabet(rows [][]string) []rune {
-	seen := map[rune]struct{}{}
-	for _, row := range rows {
-		for _, cell := range row {
-			for _, r := range cell {
-				seen[r] = struct{}{}
-			}
-		}
-	}
-	out := make([]rune, 0, len(seen))
-	for r := range seen {
-		out = append(out, r)
-	}
-	slices.Sort(out)
-	return out
-}
-
-func embedRow(row []string, index map[rune]int, dim int) []float64 {
-	if dim == 0 {
-		// No characters anywhere. One positive coordinate keeps A Aᵀ defined.
-		v := make([]float64, len(row))
-		for i := range v {
-			v[i] = 1
-		}
-		return v
-	}
-	v := make([]float64, dim)
-	for _, cell := range row {
-		for i := range v {
-			v[i]++
-		}
-		for _, r := range cell {
-			v[index[r]]++
-		}
-	}
-	return v
-}
-
-func gram(a [][]float64) [][]float64 {
-	n := len(a)
-	g := make([][]float64, n)
-	for i := range g {
-		g[i] = make([]float64, n)
+	n := len(rows)
+	g := make([][]string, n)
+	for i := range n {
+		g[i] = make([]string, n)
 		for j := range n {
-			g[i][j] = dot(a[i], a[j])
-		}
-	}
-	return g
-}
-
-func dot(x, y []float64) float64 {
-	var s float64
-	for i := range x {
-		s += x[i] * y[i]
-	}
-	return s
-}
-
-func norm(x []float64) float64 {
-	return math.Sqrt(dot(x, x))
-}
-
-// principal multiplies a positive vector by G, steps times, and returns the
-// unit vector. G has positive entries, so the iterate stays positive and
-// lines up with the principal eigenvector.
-func principal(g [][]float64, steps int) []float64 {
-	if steps < 1 {
-		steps = 1
-	}
-	n := len(g)
-	x := make([]float64, n)
-	for i := range x {
-		x[i] = 1
-	}
-	y := make([]float64, n)
-	for range steps {
-		for i := range y {
-			s := 0.0
-			for j := range n {
-				s += g[i][j] * x[j]
+			acc := mul(rows[i][0], rows[j][0])
+			for k := 1; k < width; k++ {
+				acc = add(acc, mul(rows[i][k], rows[j][k]))
 			}
-			y[i] = s
-		}
-		scale := norm(y)
-		for i := range x {
-			x[i] = y[i] / scale
+			g[i][j] = acc
 		}
 	}
-	return x
+	return g, nil
+}
+
+// eigenvector is the principal string vector of G.
+// Policy iteration picks, for each row, the column whose concatenation is
+// dominant, and stores that Gram entry as the component. It stops when the
+// choice is consistent with the vector it produced.
+func eigenvector(g [][]string) ([]string, []int) {
+	n := len(g)
+	v := make([]string, n)
+	s := make([]int, n)
+	for range n*n + 1 {
+		nv := make([]string, n)
+		ns := make([]int, n)
+		same := true
+		for i := range n {
+			bestJ := 0
+			best := mul(g[i][0], v[0])
+			for j := 1; j < n; j++ {
+				cand := mul(g[i][j], v[j])
+				if cmp(best, cand) < 0 {
+					best = cand
+					bestJ = j
+				}
+			}
+			ns[i] = bestJ
+			nv[i] = g[i][bestJ]
+			if ns[i] != s[i] || nv[i] != v[i] {
+				same = false
+			}
+		}
+		v, s = nv, ns
+		if same {
+			return v, s
+		}
+	}
+	return v, s
+}
+
+// apply multiplies G by v in the string semiring.
+func apply(g [][]string, v []string) []string {
+	n := len(g)
+	out := make([]string, n)
+	for i := range n {
+		best := mul(g[i][0], v[0])
+		for j := 1; j < n; j++ {
+			best = add(best, mul(g[i][j], v[j]))
+		}
+		out[i] = best
+	}
+	return out
 }
 
 // parse reads one row per line. Columns are whitespace-separated strings.
