@@ -84,6 +84,27 @@ func writeWeights(w io.Writer, m *Model, words []string) error {
 	return nil
 }
 
+// openWeights loads weights.bin from the working directory, or from the
+// parent directory when the file is not there.
+func openWeights() (*Model, []string, string, error) {
+	m, words, err := loadWeights(weightsFile)
+	if err == nil {
+		return m, words, weightsFile, nil
+	}
+	if !os.IsNotExist(err) {
+		return nil, nil, "", err
+	}
+	alt := "../" + weightsFile
+	m, words, err2 := loadWeights(alt)
+	if err2 == nil {
+		return m, words, alt, nil
+	}
+	if !os.IsNotExist(err2) {
+		return nil, nil, "", err2
+	}
+	return nil, nil, "", err
+}
+
 // loadWeights reads a file written by saveWeights.
 func loadWeights(path string) (*Model, []string, error) {
 	f, err := os.Open(path)

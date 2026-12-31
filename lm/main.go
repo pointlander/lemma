@@ -11,10 +11,10 @@
 // the original rows. A tanh feedforward layer reads the residual. The next-word
 // logit is the dot product of a 64-wide projection with the word vector, plus
 // the frozen training unigram bias. Word vectors take a tenth of the Adam step.
-// Products are float32 SIMD. The default run is one pass over the training prefix.
-// The parameters and vocabulary are written to weights.bin. With -infer the
-// program loads that file, draws several continuations, and prints the most
-// probable.
+// Products are float32 SIMD. Training samples the next word and reinforces the
+// samples that match the book, starting from weights.bin when that file exists.
+// The parameters and vocabulary are written back to weights.bin. With -infer
+// the program loads that file and prints the greedy continuation.
 //
 //	GOEXPERIMENT=simd go run ./lm
 //	GOEXPERIMENT=simd go run ./lm -infer
@@ -47,15 +47,13 @@ func main() {
 	every := flag.Int("every", 500, "steps between holdout scores")
 	prompt := flag.String("prompt", "To be, or not to be", "text to continue")
 	genN := flag.Int("gen", 40, "words to generate after training")
-	temp := flag.Float64("temp", 1, "sampling temperature")
-	rollouts := flag.Int("rollouts", 8, "inference samples; the most probable is printed")
-	infer := flag.Bool("infer", false, "load weights.bin and continue the prompt")
+	infer := flag.Bool("infer", false, "load weights.bin and print the greedy continuation")
 	flag.Parse()
 	var err error
 	if *infer {
-		err = inferRun(*prompt, *genN, *rollouts, *temp, *seed)
+		err = inferRun(*prompt, *genN)
 	} else {
-		err = run(*file, *prompt, *steps, *batch, *evalN, *every, *genN, *lr, *temp, *seed)
+		err = run(*file, *prompt, *steps, *batch, *evalN, *every, *genN, *lr, *seed)
 	}
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "lm: %s\n", err)
@@ -63,12 +61,12 @@ func main() {
 	}
 }
 
-func run(path, prompt string, steps, batch, evalN, every, genN int, lr, temp float64, seed int64) error {
+func run(path, prompt string, steps, batch, evalN, every, genN int, lr float64, seed int64) error {
 	if steps < 0 || batch < 1 || evalN < 1 || every < 1 || genN < 0 {
 		return fmt.Errorf("steps, gen, and the sizes must be non-negative, with batch, eval, and every at least 1")
 	}
-	if !(lr > 0) || !(temp > 0) {
-		return fmt.Errorf("learning rate and temperature must be positive")
+	if !(lr > 0) {
+		return fmt.Errorf("learning rate must be positive")
 	}
 	corpus, err := loadCorpus(path, context, 0.9)
 	if err != nil {
@@ -87,11 +85,13 @@ func run(path, prompt string, steps, batch, evalN, every, genN int, lr, temp flo
 		steps = (windows + batch - 1) / batch
 	}
 	rng := rand.New(rand.NewSource(seed))
-	m := newModel(len(corpus.Words), vecDim, context, hidden, rng)
-	m.setUnigramBias(corpus)
-	fmt.Printf("vectors %d  context %d  hidden %d  parameters %d\n", vecDim, context, hidden, m.parameters())
+	m, start, err := startModel(corpus, rng)
+	if err != nil {
+		return err
+	}
+	fmt.Printf("vectors %d  context %d  hidden %d  parameters %d\n", m.Dim, m.Ctx, m.Hidden, m.parameters())
 	fmt.Printf("forward N = row-normalized A, G = N Nᵀ, G2 = G^2, Y = A + G2 N, tanh, logits tied to word vectors\n")
-	fmt.Printf("steps %d  batch %d  windows %d\n", steps, batch, windows)
+	fmt.Printf("reinforcement from %s  steps %d  batch %d  windows %d\n", start, steps, batch, windows)
 
 	hold := corpus.holdoutExamples(context, evalN)
 	if len(hold) == 0 {
@@ -109,38 +109,50 @@ func run(path, prompt string, steps, batch, evalN, every, genN int, lr, temp flo
 	if nw > batch {
 		nw = batch
 	}
-	tr := newTrainer(m, float32(lr), nw)
+	pol := newPolicy(m, float32(lr), nw)
 	sc := newScratch(m)
-	report := func(step int, train float64, ms float64) {
+	report := func(step int, reward, kl, ms float64) {
 		nll := meanNLL(m, hold, sc)
-		if len(content) == 0 {
-			fmt.Printf("step %d holdout nll %.4f  ppl %.1f\n", step, nll, math.Exp(nll))
-			return
+		nllC := 0.0
+		hasContent := len(content) > 0
+		if hasContent {
+			nllC = meanNLL(m, content, sc)
 		}
-		nllC := meanNLL(m, content, sc)
 		if step == 0 {
-			fmt.Printf("step 0 holdout nll %.4f  ppl %.1f  content nll %.4f  ppl %.1f\n",
-				nll, math.Exp(nll), nllC, math.Exp(nllC))
+			if hasContent {
+				fmt.Printf("step 0 holdout nll %.4f  ppl %.1f  content nll %.4f  ppl %.1f\n",
+					nll, math.Exp(nll), nllC, math.Exp(nllC))
+				return
+			}
+			fmt.Printf("step 0 holdout nll %.4f  ppl %.1f\n", nll, math.Exp(nll))
 			return
 		}
-		fmt.Printf("step %d train %.4f  holdout nll %.4f  ppl %.1f  content nll %.4f  ppl %.1f  %.1fms/step\n",
-			step, train, nll, math.Exp(nll), nllC, math.Exp(nllC), ms)
+		if hasContent {
+			fmt.Printf("step %d reward %.4f  kl %.4f  holdout nll %.4f  ppl %.1f  content nll %.4f  ppl %.1f  %.1fms/step\n",
+				step, reward, kl, nll, math.Exp(nll), nllC, math.Exp(nllC), ms)
+			return
+		}
+		fmt.Printf("step %d reward %.4f  kl %.4f  holdout nll %.4f  ppl %.1f  %.1fms/step\n",
+			step, reward, kl, nll, math.Exp(nll), ms)
 	}
-	report(0, 0, 0)
+	report(0, 0, 0, 0)
 
 	tick := time.Now()
 	since := 0
-	var trainSum float64
+	var rewardSum, klSum float64
 	for step := 1; step <= steps; step++ {
-		loss := tr.step(corpus.batch(batch, context, rng))
-		trainSum += float64(loss)
+		reward, kl := pol.step(corpus.batch(batch, context, rng), rng)
+		rewardSum += reward
+		klSum += kl
 		since++
 		if step%every == 0 || step == steps {
 			el := time.Since(tick)
-			report(step, trainSum/float64(since), float64(el.Milliseconds())/float64(since))
+			n := float64(since)
+			report(step, rewardSum/n, klSum/n, float64(el.Milliseconds())/n)
 			tick = time.Now()
 			since = 0
-			trainSum = 0
+			rewardSum = 0
+			klSum = 0
 		}
 	}
 	if err := saveWeights(weightsFile, m, corpus.Words); err != nil {
@@ -148,28 +160,40 @@ func run(path, prompt string, steps, batch, evalN, every, genN int, lr, temp flo
 	}
 	fmt.Printf("saved %s\n", weightsFile)
 	if genN > 0 {
-		text, _ := generate(m, corpus, prompt, genN, float32(temp), rng, sc)
-		fmt.Println(text)
+		fmt.Println(greedy(m, corpus, prompt, genN, sc))
 	}
 	return nil
 }
 
-func inferRun(prompt string, genN, rollouts int, temp float64, seed int64) error {
+func startModel(corpus *Corpus, rng *rand.Rand) (*Model, string, error) {
+	m, words, path, err := openWeights()
+	if err == nil {
+		if m.Dim != vecDim || m.Ctx != context || m.Hidden != hidden {
+			return nil, "", fmt.Errorf("%s: shape dim %d ctx %d hidden %d", path, m.Dim, m.Ctx, m.Hidden)
+		}
+		if len(words) != len(corpus.Words) {
+			return nil, "", fmt.Errorf("%s: vocab %d, corpus %d", path, len(words), len(corpus.Words))
+		}
+		for i := range words {
+			if words[i] != corpus.Words[i] {
+				return nil, "", fmt.Errorf("%s: word %d is %q, corpus has %q", path, i, words[i], corpus.Words[i])
+			}
+		}
+		return m, path, nil
+	}
+	if !os.IsNotExist(err) {
+		return nil, "", err
+	}
+	m = newModel(len(corpus.Words), vecDim, context, hidden, rng)
+	m.setUnigramBias(corpus)
+	return m, "unigram initialization", nil
+}
+
+func inferRun(prompt string, genN int) error {
 	if genN < 0 {
 		return fmt.Errorf("gen must be non-negative")
 	}
-	if rollouts < 1 {
-		return fmt.Errorf("rollouts must be at least 1")
-	}
-	if !(temp > 0) {
-		return fmt.Errorf("temperature must be positive")
-	}
-	path := weightsFile
-	m, words, err := loadWeights(path)
-	if err != nil && os.IsNotExist(err) {
-		path = "../" + weightsFile
-		m, words, err = loadWeights(path)
-	}
+	m, words, path, err := openWeights()
 	if err != nil {
 		return err
 	}
@@ -177,10 +201,7 @@ func inferRun(prompt string, genN, rollouts int, temp float64, seed int64) error
 	if genN == 0 {
 		return nil
 	}
-	rng := rand.New(rand.NewSource(seed))
-	text, logp := bestGenerate(m, corpusFromWords(words), prompt, genN, rollouts, float32(temp), rng, newScratch(m))
-	fmt.Printf("logp %.2f  rollouts %d\n", logp, rollouts)
-	fmt.Println(text)
+	fmt.Println(greedy(m, corpusFromWords(words), prompt, genN, newScratch(m)))
 	return nil
 }
 
@@ -201,6 +222,17 @@ func bestGenerate(m *Model, c *Corpus, prompt string, n, k int, temp float32, rn
 }
 
 func generate(m *Model, c *Corpus, prompt string, n int, temp float32, rng *rand.Rand, sc *scratch) (string, float64) {
+	return complete(m, c, prompt, n, sc, func(prob []float32) int {
+		return draw(prob, temp, rng)
+	})
+}
+
+func greedy(m *Model, c *Corpus, prompt string, n int, sc *scratch) string {
+	text, _ := complete(m, c, prompt, n, sc, argmax)
+	return text
+}
+
+func complete(m *Model, c *Corpus, prompt string, n int, sc *scratch, next func([]float32) int) (string, float64) {
 	ids := c.encode(tokenize(prompt))
 	words := tokenize(prompt)
 	if len(words) == 0 {
@@ -220,12 +252,22 @@ func generate(m *Model, c *Corpus, prompt string, n int, temp float32, rng *rand
 		copy(window[m.Ctx-len(src):], src)
 		m.gather(window, sc.A)
 		m.forward(sc.A, sc)
-		next := draw(sc.prob, temp, rng)
-		logp -= float64(nllAt(sc.prob, next))
-		ids = append(ids, next)
-		words = append(words, mWord(c, next))
+		choice := next(sc.prob)
+		logp -= float64(nllAt(sc.prob, choice))
+		ids = append(ids, choice)
+		words = append(words, mWord(c, choice))
 	}
 	return strings.Join(words, " "), logp
+}
+
+func argmax(prob []float32) int {
+	best := 0
+	for i, v := range prob {
+		if v > prob[best] {
+			best = i
+		}
+	}
+	return best
 }
 
 func mWord(c *Corpus, id int) string {

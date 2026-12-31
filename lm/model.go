@@ -89,6 +89,14 @@ func (m *Model) tensors() [][]float32 {
 	return [][]float32{m.Emb, m.W1, m.B1, m.Wp, m.Bp, m.B2}
 }
 
+func cloneModel(m *Model) *Model {
+	c := allocModel(m.Vocab, m.Dim, m.Ctx, m.Hidden)
+	for i, src := range m.tensors() {
+		copy(c.tensors()[i], src)
+	}
+	return c
+}
+
 // scratch is the working memory for one window.
 type scratch struct {
 	A []float32
@@ -190,7 +198,13 @@ func (m *Model) lossGrad(ids []int, target int, sc *scratch, dEmb, dW1, dB1, dWp
 		sc.dlogits[i] = sc.prob[i]
 	}
 	sc.dlogits[target] -= 1
+	m.backward(ids, sc, dEmb, dW1, dB1, dWp, dBp, dB2)
+	return nll
+}
 
+// backward accumulates parameter gradients for the dlogits already stored in sc.
+// forward must have been run on this scratch.
+func (m *Model) backward(ids []int, sc *scratch, dEmb, dW1, dB1, dWp, dBp, dB2 []float32) {
 	dim := m.Dim
 	for i := 0; i < m.Vocab; i++ {
 		gi := sc.dlogits[i]
@@ -220,7 +234,6 @@ func (m *Model) lossGrad(ids []int, target int, sc *scratch, dEmb, dW1, dB1, dWp
 		}
 		axpy(dEmb[id*dim:(id+1)*dim], sc.dA[i*dim:(i+1)*dim], 1)
 	}
-	return nll
 }
 
 // nll scores one window without writing gradients.

@@ -6,6 +6,7 @@ package main
 
 import (
 	"math"
+	"math/rand"
 	"sync"
 )
 
@@ -62,24 +63,26 @@ func (a *adam) step(params, grads [][]float32) {
 }
 
 type worker struct {
-	sc   *scratch
-	dEmb []float32
-	dW1  []float32
-	dB1  []float32
-	dWp  []float32
-	dBp  []float32
-	dB2  []float32
+	sc, refSc *scratch
+	rng       *rand.Rand
+	dEmb      []float32
+	dW1       []float32
+	dB1       []float32
+	dWp       []float32
+	dBp       []float32
+	dB2       []float32
 }
 
 func newWorker(m *Model) *worker {
 	return &worker{
-		sc:   newScratch(m),
-		dEmb: make([]float32, len(m.Emb)),
-		dW1:  make([]float32, len(m.W1)),
-		dB1:  make([]float32, len(m.B1)),
-		dWp:  make([]float32, len(m.Wp)),
-		dBp:  make([]float32, len(m.Bp)),
-		dB2:  make([]float32, len(m.B2)),
+		sc:    newScratch(m),
+		refSc: newScratch(m),
+		dEmb:  make([]float32, len(m.Emb)),
+		dW1:   make([]float32, len(m.W1)),
+		dB1:   make([]float32, len(m.B1)),
+		dWp:   make([]float32, len(m.Wp)),
+		dBp:   make([]float32, len(m.Bp)),
+		dB2:   make([]float32, len(m.B2)),
 	}
 }
 
