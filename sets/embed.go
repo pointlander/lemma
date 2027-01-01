@@ -62,12 +62,83 @@ func minkowskiMul(a, b set) set {
 	return out
 }
 
-// embed is the Minkowski product of the sepal sum and the petal sum.
-// tenths holds sepal length, sepal width, petal length, petal width.
-func embed(tenths [4]int64) set {
-	sepal := minkowskiAdd(withZero(tenths[0]), withZero(tenths[1]))
-	petal := minkowskiAdd(withZero(tenths[2]), withZero(tenths[3]))
-	return minkowskiMul(sepal, petal)
+// matrixOf builds A. Column k of a row is the singleton of that measurement,
+// in tenths of a centimeter. Singletons are closed under Minkowski sum and
+// product, so G = A Aᵀ and GA stay matrices of singletons.
+func matrixOf(flowers []flower) [][4]set {
+	a := make([][4]set, len(flowers))
+	for i, f := range flowers {
+		for k, v := range f.tenths {
+			a[i][k] = set{v}
+		}
+	}
+	return a
+}
+
+// gramApply returns the rows of GA, with G = A Aᵀ. Sum and product are Minkowski.
+func gramApply(a [][4]set) [][4]set {
+	n := len(a)
+	g := make([][]set, n)
+	for i := range g {
+		g[i] = make([]set, n)
+	}
+	for i := 0; i < n; i++ {
+		for j := 0; j <= i; j++ {
+			acc := minkowskiMul(a[i][0], a[j][0])
+			for k := 1; k < 4; k++ {
+				acc = minkowskiAdd(acc, minkowskiMul(a[i][k], a[j][k]))
+			}
+			g[i][j] = acc
+			g[j][i] = acc
+		}
+	}
+	out := make([][4]set, n)
+	for i := 0; i < n; i++ {
+		for c := 0; c < 4; c++ {
+			acc := minkowskiMul(g[i][0], a[0][c])
+			for j := 1; j < n; j++ {
+				acc = minkowskiAdd(acc, minkowskiMul(g[i][j], a[j][c]))
+			}
+			out[i][c] = acc
+		}
+	}
+	return out
+}
+
+// cosine is a million times one minus the cosine of two GA rows. A Gram
+// multiply rescales rows, so the direction is what still separates them.
+func cosine(a, b [4]set) int64 {
+	var dot, na, nb float64
+	for k := 0; k < 4; k++ {
+		x := float64(a[k][0])
+		y := float64(b[k][0])
+		dot += x * y
+		na += x * x
+		nb += y * y
+	}
+	sim := dot / math.Sqrt(na*nb)
+	if sim > 1 {
+		sim = 1
+	} else if sim < -1 {
+		sim = -1
+	}
+	return int64(math.Round((1 - sim) * 1_000_000))
+}
+
+func cosineDistances(rows [][4]set) [][]int64 {
+	n := len(rows)
+	dist := make([][]int64, n)
+	for i := range dist {
+		dist[i] = make([]int64, n)
+	}
+	for i := 0; i < n; i++ {
+		for j := i + 1; j < n; j++ {
+			d := cosine(rows[i], rows[j])
+			dist[i][j] = d
+			dist[j][i] = d
+		}
+	}
+	return dist
 }
 
 // wasserstein is a million times the 1-Wasserstein distance between the

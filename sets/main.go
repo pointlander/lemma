@@ -2,17 +2,13 @@
 // Use of this source code is governed by a BSD-style
 // license that can be found in the LICENSE file.
 
-// Command sets clusters the Fisher iris measurements by a Minkowski embedding.
+// Command sets clusters the Fisher iris measurements by a Minkowski Gram step.
 //
-// Each measurement is stored as an integer number of tenths of a centimeter.
-// The embedding of one flower is the set
-//
-//	({0, sepal length} ⊕ {0, sepal width}) ⊗ ({0, petal length} ⊕ {0, petal width})
-//
-// where ⊕ is Minkowski addition and ⊗ is Minkowski multiplication. Clustering
-// is k-medoids under the 1-Wasserstein distance between those sets. The
-// species names are not an input to the clustering. They are only counted
-// afterwards.
+// Each measurement is a singleton set of tenths of a centimeter, so A is a
+// 150×4 matrix of sets. G = A Aᵀ and the embedding is GA. Both stay singleton
+// matrices because Minkowski sum and product of singletons are one number.
+// Clustering is k-medoids under cosine distance. Species names are counted
+// only after the groups are chosen.
 //
 //	go run ./sets
 //	go run ./sets -file iris.zip
@@ -39,12 +35,12 @@ func main() {
 		fmt.Fprintf(os.Stderr, "sets: %s\n", err)
 		os.Exit(1)
 	}
-	medoids, assign, err := cluster(flowers, *k)
+	medoids, assign, embs, err := cluster(flowers, *k)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "sets: %s\n", err)
 		os.Exit(1)
 	}
-	report(flowers, medoids, assign)
+	report(flowers, medoids, assign, embs)
 }
 
 type flower struct {
@@ -52,15 +48,13 @@ type flower struct {
 	label  string
 }
 
-func cluster(flowers []flower, k int) (medoids []int, assign []int, err error) {
-	embs := make([]set, len(flowers))
-	for i, f := range flowers {
-		embs[i] = embed(f.tenths)
-	}
-	return kMedoids(distances(embs), k)
+func cluster(flowers []flower, k int) (medoids []int, assign []int, embs [][4]set, err error) {
+	embs = gramApply(matrixOf(flowers))
+	medoids, assign, err = kMedoids(cosineDistances(embs), k)
+	return medoids, assign, embs, err
 }
 
-func report(flowers []flower, medoids []int, assign []int) {
+func report(flowers []flower, medoids []int, assign []int, embs [][4]set) {
 	labels := labelOrder(flowers)
 	order := make([]int, len(medoids))
 	for i := range order {
@@ -72,7 +66,7 @@ func report(flowers []flower, medoids []int, assign []int) {
 	matched := 0
 	fmt.Printf("samples %d  clusters %d\n", len(flowers), len(medoids))
 	fmt.Println("measurements are tenths of a centimeter")
-	fmt.Println("embedding ({0, sepal length} ⊕ {0, sepal width}) ⊗ ({0, petal length} ⊕ {0, petal width})")
+	fmt.Println("embedding GA, G = A Aᵀ, each cell a singleton set")
 	for _, c := range order {
 		counts := make([]int, len(labels))
 		n := 0
@@ -94,7 +88,8 @@ func report(flowers []flower, medoids []int, assign []int) {
 		for i, label := range labels {
 			fmt.Printf("  %s %d\n", label, counts[i])
 		}
-		fmt.Printf("  %s\n", embed(flowers[medoids[c]].tenths))
+		row := embs[medoids[c]]
+		fmt.Printf("  %s  %s  %s  %s\n", row[0], row[1], row[2], row[3])
 	}
 	fmt.Printf("purity %d/%d\n", matched, len(flowers))
 }

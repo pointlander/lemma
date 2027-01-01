@@ -6,20 +6,37 @@ package main
 
 import "testing"
 
-func TestMinkowskiEmbedding(t *testing.T) {
+func TestMinkowski(t *testing.T) {
 	sum := minkowskiAdd(withZero(2), withZero(3))
 	if sum.String() != "{0,2,3,5}" {
 		t.Fatalf("sum %s", sum)
 	}
-	// ({0,2} ⊕ {0,3}) ⊗ ({0,4} ⊕ {0,5})
-	got := embed([4]int64{2, 3, 4, 5})
-	if got.String() != "{0,8,10,12,15,18,20,25,27,45}" {
-		t.Fatalf("embed %s", got)
+	prod := minkowskiMul(set{1, 2}, set{3, 4})
+	if prod.String() != "{3,4,6,8}" {
+		t.Fatalf("product %s", prod)
 	}
-	// 5.1, 3.5, 1.4, 0.2 in tenths.
-	first := embed([4]int64{51, 35, 14, 2})
-	if first.String() != "{0,70,102,172,490,560,714,816,1204,1376}" {
-		t.Fatalf("first %s", first)
+}
+
+func TestGramApply(t *testing.T) {
+	// A has rows (1, 2, 0, 0) and (3, 4, 0, 0).
+	// AᵀA = diag-block [[10, 14], [14, 20]], so GA rows are (38, 54) and (86, 122).
+	a := [][4]set{
+		{{1}, {2}, {0}, {0}},
+		{{3}, {4}, {0}, {0}},
+	}
+	got := gramApply(a)
+	if got[0][0].String() != "{38}" || got[0][1].String() != "{54}" || got[0][2].String() != "{0}" {
+		t.Fatalf("row 0 %s %s %s %s", got[0][0], got[0][1], got[0][2], got[0][3])
+	}
+	if got[1][0].String() != "{86}" || got[1][1].String() != "{122}" {
+		t.Fatalf("row 1 %s %s", got[1][0], got[1][1])
+	}
+	for i := range got {
+		for k := range got[i] {
+			if len(got[i][k]) != 1 {
+				t.Fatalf("cell %d,%d grew to %s", i, k, got[i][k])
+			}
+		}
 	}
 }
 
@@ -65,7 +82,7 @@ func TestIrisClusters(t *testing.T) {
 	if flowers[0].tenths != [4]int64{51, 35, 14, 2} || flowers[0].label != "Iris-setosa" {
 		t.Fatalf("first %+v", flowers[0])
 	}
-	_, assign, err := cluster(flowers, 3)
+	_, assign, embs, err := cluster(flowers, 3)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -92,10 +109,17 @@ func TestIrisClusters(t *testing.T) {
 		matched += best
 	}
 	// Order of clusters can change. The three rows are the result.
+	for _, row := range embs {
+		for _, cell := range row {
+			if len(cell) != 1 {
+				t.Fatalf("embedding cell %s", cell)
+			}
+		}
+	}
 	want := map[[3]int]int{
-		{50, 4, 0}:  1,
-		{0, 46, 15}: 1,
-		{0, 0, 35}:  1,
+		{50, 0, 0}: 1,
+		{0, 47, 0}: 1,
+		{0, 3, 50}: 1,
 	}
 	if len(got) != len(want) {
 		t.Fatalf("contingency %v", counts)
@@ -105,7 +129,7 @@ func TestIrisClusters(t *testing.T) {
 			t.Fatalf("contingency %v", counts)
 		}
 	}
-	if matched != 131 {
+	if matched != 147 {
 		t.Fatalf("purity %d/150", matched)
 	}
 }
